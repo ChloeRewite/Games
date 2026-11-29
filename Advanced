@@ -49,18 +49,10 @@ return function(Window, Tabs)
         maxfps = false,
         flying = false,
         flyspeed = 1,
-        freecam = false,
         reconnect = false,
         autoexecute = false,
         autofriend = false,
         antigameplaypaused = true,
-        antiafk = true,
-        afkmethod = "Idle",
-        afkloop = nil,
-        freecamspeed = 1,
-        freecamsensitivity = 0.65,
-        freecamsmooth = true,
-        freecammobile = true,
         hopmethod = "Random",
         hopretry = 5
     }
@@ -77,7 +69,6 @@ return function(Window, Tabs)
         errorconn = nil,
         reducetoken = 0,
         fullbrighttouched = false,
-        afkconn = nil,
         noclipconn = nil,
         descendantconn = nil,
         queueworker = false,
@@ -86,101 +77,6 @@ return function(Window, Tabs)
         blockloop = false,
         blockscanconn = nil
     }
-
-    local function pulseAntiAFK()
-        pcall(function()
-            local vu = game:GetService("VirtualUser")
-            vu:CaptureController()
-            vu:ClickButton2(Vector2.new())
-        end)
-        pcall(function()
-            local vim = game:GetService("VirtualInputManager")
-            vim:SendMouseButtonEvent(2, 80, 0, true, game, 1)
-            task.wait(0.05)
-            vim:SendMouseButtonEvent(2, 80, 0, false, game, 1)
-        end)
-    end
-
-    local function disableIdledConnections()
-        pcall(function()
-            if not getconnections then
-                return
-            end
-            for _, connection in pairs(getconnections(env.lp.Idled)) do
-                if connection.Function ~= pulseAntiAFK and connection.Disable then
-                    connection:Disable()
-                end
-            end
-        end)
-    end
-
-    local function startAntiAFKLogic()
-        if cache.afkconn then
-            cache.afkconn:Disconnect()
-            cache.afkconn = nil
-        end
-
-        disableIdledConnections()
-        cache.afkconn = env.lp.Idled:Connect(pulseAntiAFK)
-        task.spawn(pulseAntiAFK)
-
-        local token = (st.afkloop or 0) + 1
-        st.afkloop = token
-        if getgenv then
-            getgenv()._ChloeX_AfkToken = token
-        end
-
-        task.spawn(function()
-            local elapsed = 0
-            while st.antiafk and st.afkloop == token do
-                if getgenv and getgenv()._ChloeX_AfkToken ~= token then
-                    break
-                end
-                task.wait(10)
-                if not st.antiafk or st.afkloop ~= token then
-                    break
-                end
-                if getgenv and getgenv()._ChloeX_AfkToken ~= token then
-                    break
-                end
-
-                disableIdledConnections()
-                elapsed = elapsed + 10
-
-                if elapsed >= 90 then
-                    elapsed = 0
-                    pulseAntiAFK()
-                end
-            end
-        end)
-    end
-
-    local function stopAntiAFKLogic()
-        st.afkloop = (st.afkloop or 0) + 1
-        if getgenv then
-            getgenv()._ChloeX_AfkToken = st.afkloop
-        end
-
-        if cache.afkconn then
-            cache.afkconn:Disconnect()
-            cache.afkconn = nil
-        end
-
-        pcall(function()
-            if not getconnections then
-                return
-            end
-            for _, connection in pairs(getconnections(env.lp.Idled)) do
-                if connection.Enable then
-                    connection:Enable()
-                end
-            end
-        end)
-    end
-
-    if st.antiafk then
-        startAntiAFKLogic()
-    end
 
     Tabs = Tabs or {}
     if not Tabs.D and not Tabs.I and Window and Window.AddInfoTab then
@@ -194,7 +90,6 @@ return function(Window, Tabs)
     performancemanager = Tabs.Adv and Tabs.Adv:AddSection("Performance Manager", true)
     playermanager = Tabs.Adv and Tabs.Adv:AddSection("Player Manager", false)
     flymanager = Tabs.Adv and Tabs.Adv:AddSection("Fly Manager", false)
-    freecammanager = Tabs.Adv and Tabs.Adv:AddSection("Freecam Manager", false)
     afkmanager = Tabs.Adv and Tabs.Adv:AddSection("AFK Manager", false)
     servermanager = Tabs.Adv and Tabs.Adv:AddSection("Server Manager", false)
 
@@ -275,7 +170,6 @@ return function(Window, Tabs)
         return
     end
 
-    local fcRunning = false
     local autoCleanToggleObj
     local renderBlockToggleObj
     local forceLowGfxToggleObj
@@ -1134,7 +1028,7 @@ return function(Window, Tabs)
         end
 
         local cam = workspace.CurrentCamera
-        if cam and not fcRunning then
+        if cam then
             cam.FieldOfView = 70
         end
 
@@ -1689,431 +1583,6 @@ return function(Window, Tabs)
         })
     end
 
-    local camera = workspace.CurrentCamera
-    fcRunning = false
-    local lastFreecamCF
-    local cameraPos = Vector3.new()
-    local cameraRot = Vector2.new()
-
-    workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-        local newCamera = workspace.CurrentCamera
-        if newCamera then
-            camera = newCamera
-        end
-    end)
-
-    local spring = {}
-    spring.__index = spring
-
-    function spring.new(freq, pos)
-        local self = setmetatable({}, spring)
-        self.f = freq
-        self.p = pos
-        self.v = pos * 0
-        return self
-    end
-
-    function spring:Update(dt, goal)
-        local f = self.f * 2 * math.pi
-        local offset = goal - self.p
-        local decay = math.exp(-f * dt)
-        local p1 = goal + (self.v * dt - offset * (f * dt + 1)) * decay
-        local v1 = (f * dt * (offset * f - self.v) + self.v) * decay
-        self.p = p1
-        self.v = v1
-        return p1
-    end
-
-    function spring:Reset(pos)
-        self.p = pos
-        self.v = pos * 0
-    end
-
-    local velSpring = spring.new(3.5, Vector3.new())
-    local panSpring = spring.new(3.5, Vector2.new())
-    local freecamInput = {}
-
-    do
-        local keyboard = {
-            W = 0,
-            A = 0,
-            S = 0,
-            D = 0,
-            E = 0,
-            Q = 0,
-            Up = 0,
-            Down = 0,
-            Shift = 0
-        }
-
-        local mouse = {
-            Delta = Vector2.new()
-        }
-
-        local touchPan = Vector2.new()
-        local gamepadPan = Vector2.new()
-        local navSpeed = 1
-        local mobileBoost = 1
-        local lastTap = 0
-        local touchGui
-        local activeTouch
-        local controlModule = getControlModule()
-
-        local function hasTouchControls()
-            local playerGui = env.lp:FindFirstChildOfClass("PlayerGui")
-            if not playerGui then
-                return false
-            end
-            return playerGui:FindFirstChild("TouchGui") ~= nil
-        end
-
-        local function destroyTouchCapture()
-            activeTouch = nil
-            touchPan = Vector2.new()
-
-            if touchGui then
-                touchGui:Destroy()
-                touchGui = nil
-            end
-        end
-
-        local function createTouchCapture()
-            destroyTouchCapture()
-
-            if not hasTouchControls() then
-                return
-            end
-
-            touchGui = Instance.new("ScreenGui")
-            touchGui.Name = "ChloeFreecamTouch"
-            touchGui.IgnoreGuiInset = true
-            touchGui.ResetOnSpawn = false
-            touchGui.DisplayOrder = 999999
-
-            local touchArea = Instance.new("Frame")
-            touchArea.Name = "LookArea"
-            touchArea.BackgroundTransparency = 1
-            touchArea.BorderSizePixel = 0
-            touchArea.Active = true
-            touchArea.Size = UDim2.fromScale(0.5, 1)
-            touchArea.Position = UDim2.fromScale(0.5, 0)
-            touchArea.Parent = touchGui
-
-            touchArea.InputBegan:Connect(function(input)
-                if input.UserInputType ~= Enum.UserInputType.Touch then
-                    return
-                end
-                activeTouch = input
-                local now = tick()
-                if now - lastTap <= 0.25 then
-                    mobileBoost = mobileBoost == 1 and 1.6 or 1
-                end
-                lastTap = now
-            end)
-
-            touchArea.InputChanged:Connect(function(input)
-                if input ~= activeTouch or input.UserInputType ~= Enum.UserInputType.Touch then
-                    return
-                end
-                touchPan = touchPan + Vector2.new(-input.Delta.Y, -input.Delta.X)
-            end)
-
-            touchArea.InputEnded:Connect(function(input)
-                if input == activeTouch then
-                    activeTouch = nil
-                end
-            end)
-
-            local parent = sv.cg
-            pcall(function()
-                if gethui then
-                    parent = gethui()
-                end
-            end)
-            touchGui.Parent = parent
-        end
-
-        function freecamInput.Vel(dt)
-            navSpeed = math.clamp(navSpeed + dt * (keyboard.Up - keyboard.Down) * 0.75, 0.01, 4)
-            local move = Vector3.new(keyboard.D - keyboard.A, keyboard.E - keyboard.Q, keyboard.S - keyboard.W)
-
-            if move.Magnitude == 0 then
-                controlModule = controlModule or getControlModule()
-                if controlModule and controlModule.GetMoveVector then
-                    local ok, controlMove = pcall(function()
-                        return controlModule:GetMoveVector()
-                    end)
-                    if ok and controlMove then
-                        move = Vector3.new(controlMove.X, 0, -controlMove.Z) * mobileBoost
-                    end
-                end
-            end
-
-            local slowMultiplier = keyboard.Shift == 1 and 0.25 or 1
-            return move * navSpeed * slowMultiplier
-        end
-
-        function freecamInput.Pan()
-            local desktopPan = mouse.Delta * (math.pi / 128) * st.freecamsensitivity
-            local mobileMultiplier = st.freecammobile and 0.35 or 0.65
-            local mobilePan = touchPan * (math.pi / 360) * mobileMultiplier * st.freecamsensitivity
-            local controllerPan = gamepadPan * (math.pi / 90) * st.freecamsensitivity
-
-            mouse.Delta = Vector2.new()
-            touchPan = Vector2.new()
-
-            return desktopPan + mobilePan + controllerPan
-        end
-
-        local function keypress(_, inputState, input)
-            local value = inputState == Enum.UserInputState.Begin and 1 or 0
-            if input.KeyCode == Enum.KeyCode.LeftShift or input.KeyCode == Enum.KeyCode.RightShift then
-                keyboard.Shift = value
-            else
-                keyboard[input.KeyCode.Name] = value
-            end
-            return Enum.ContextActionResult.Sink
-        end
-
-        local function mousepan(_, inputState, input)
-            if inputState == Enum.UserInputState.Change then
-                mouse.Delta = mouse.Delta + Vector2.new(-input.Delta.Y, -input.Delta.X)
-            end
-            return Enum.ContextActionResult.Sink
-        end
-
-        local function gamepadpan(_, inputState, input)
-            if inputState == Enum.UserInputState.End then
-                gamepadPan = Vector2.new()
-            elseif inputState == Enum.UserInputState.Change then
-                gamepadPan = Vector2.new(-input.Position.Y, -input.Position.X)
-            end
-            return Enum.ContextActionResult.Sink
-        end
-
-        local function resetKeyboard()
-            for key in pairs(keyboard) do
-                keyboard[key] = 0
-            end
-        end
-
-        function freecamInput.StartCapture()
-            freecamInput.StopCapture()
-
-            sv.cas:BindActionAtPriority("ChloeFreecamKeyboard", keypress, false, Enum.ContextActionPriority.High.Value,
-                Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D, Enum.KeyCode.E, Enum.KeyCode.Q,
-                Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.LeftShift, Enum.KeyCode.RightShift)
-
-            sv.cas:BindActionAtPriority("ChloeFreecamMousePan", mousepan, false, Enum.ContextActionPriority.High.Value,
-                Enum.UserInputType.MouseMovement)
-
-            sv.cas:BindActionAtPriority("ChloeFreecamGamepadPan", gamepadpan, false,
-                Enum.ContextActionPriority.High.Value, Enum.KeyCode.Thumbstick2)
-
-            createTouchCapture()
-        end
-
-        function freecamInput.StopCapture()
-            pcall(function()
-                sv.cas:UnbindAction("ChloeFreecamKeyboard")
-                sv.cas:UnbindAction("ChloeFreecamMousePan")
-                sv.cas:UnbindAction("ChloeFreecamGamepadPan")
-            end)
-
-            resetKeyboard()
-            mouse.Delta = Vector2.new()
-            touchPan = Vector2.new()
-            gamepadPan = Vector2.new()
-            destroyTouchCapture()
-        end
-    end
-
-    local function getFocusDistance(cf)
-        camera = camera or workspace.CurrentCamera
-        if not camera then
-            return 10
-        end
-        local znear = 0.1
-        local viewport = camera.ViewportSize
-        local projy = 2 * math.tan(math.rad(70 / 2))
-        local projx = viewport.X / viewport.Y * projy
-        local fx = cf.RightVector
-        local fy = cf.UpVector
-        local fz = cf.LookVector
-        local minDist = 512
-        local minVect = Vector3.new()
-
-        for x = 0, 1, 0.5 do
-            for y = 0, 1, 0.5 do
-                local cx = (x - 0.5) * projx
-                local cy = (y - 0.5) * projy
-                local offset = fx * cx - fy * cy + fz
-                local origin = cf.Position + offset * znear
-                local _, hit = workspace:FindPartOnRay(Ray.new(origin, offset.Unit * minDist))
-                if hit then
-                    local d = (hit - origin).Magnitude
-                    if d < minDist then
-                        minDist = d
-                        minVect = offset.Unit
-                    end
-                end
-            end
-        end
-
-        return fz:Dot(minVect) * minDist
-    end
-
-    local function stepFreecam(dt)
-        camera = camera or workspace.CurrentCamera
-        if not camera then
-            return
-        end
-        local rawVel = freecamInput.Vel(dt)
-        local rawPan = freecamInput.Pan(dt)
-        local vel = st.freecamsmooth and velSpring:Update(dt, rawVel) or rawVel
-        local pan = st.freecamsmooth and panSpring:Update(dt, rawPan) or rawPan
-        cameraRot = cameraRot + pan * Vector2.new(0.75, 1)
-        cameraRot = Vector2.new(math.clamp(cameraRot.X, -math.rad(90), math.rad(90)), cameraRot.Y)
-        local cf = CFrame.new(cameraPos) * CFrame.fromOrientation(cameraRot.X, cameraRot.Y, 0) *
-                       CFrame.new(vel * (64 * st.freecamspeed) * dt)
-        cameraPos = cf.Position
-        camera.CFrame = cf
-        camera.Focus = cf * CFrame.new(0, 0, -getFocusDistance(cf))
-    end
-
-    local function startFreecam(pos)
-        camera = camera or workspace.CurrentCamera
-        if not camera then
-            return
-        end
-        if fcRunning then
-            pcall(function()
-                sv.rs:UnbindFromRenderStep("Freecam")
-            end)
-            freecamInput.StopCapture()
-            fcRunning = false
-        end
-        local cf = pos or lastFreecamCF or camera.CFrame
-        local x, y = cf:ToOrientation()
-        cameraRot = Vector2.new(x, y)
-        cameraPos = cf.Position
-        lastFreecamCF = cf
-        velSpring:Reset(Vector3.new())
-        panSpring:Reset(Vector2.new())
-        sv.rs:BindToRenderStep("Freecam", Enum.RenderPriority.Camera.Value, stepFreecam)
-        freecamInput.StartCapture()
-        fcRunning = true
-        st.freecam = true
-    end
-
-    local function stopFreecam()
-        if not fcRunning then
-            return
-        end
-        freecamInput.StopCapture()
-        pcall(function()
-            sv.rs:UnbindFromRenderStep("Freecam")
-        end)
-        fcRunning = false
-        st.freecam = false
-    end
-
-    local function resetFreecamPosition()
-        local char = env.lp.Character or env.lp.CharacterAdded:Wait()
-        local hrp = char:WaitForChild("HumanoidRootPart", 5)
-        if not hrp then
-            return
-        end
-        local cf = hrp.CFrame * CFrame.new(0, 2, -8)
-        local x, y = cf:ToOrientation()
-        cameraPos = cf.Position
-        cameraRot = Vector2.new(x, y)
-        lastFreecamCF = cf
-    end
-
-    freecammanager:AddToggle({
-        Title = "Freecam Mode",
-        Default = false,
-        Callback = function(state)
-            if state then
-                startFreecam()
-            else
-                stopFreecam()
-            end
-        end
-    })
-
-    freecammanager:AddSlider({
-        Title = "Freecam Speed",
-        Min = 0.01,
-        Max = 10,
-        Increment = 0.01,
-        Default = 1,
-        Callback = function(v)
-            st.freecamspeed = tonumber(v) or 1
-        end
-    })
-
-    freecammanager:AddSlider({
-        Title = "Freecam Sensitivity",
-        Min = 0.1,
-        Max = 3,
-        Increment = 0.05,
-        Default = 0.65,
-        Callback = function(v)
-            st.freecamsensitivity = v
-        end
-    })
-
-    freecammanager:AddToggle({
-        Title = "Smooth Camera",
-        Default = true,
-        Callback = function(v)
-            st.freecamsmooth = v
-            velSpring:Reset(Vector3.new())
-            panSpring:Reset(Vector2.new())
-        end
-    })
-
-    freecammanager:AddToggle({
-        Title = "Mobile Optimized",
-        Default = true,
-        Callback = function(v)
-            st.freecammobile = v
-        end
-    })
-
-    freecammanager:AddButton({
-        Title = "Reset Freecam",
-        Content = "Reposition camera in front of player",
-        Callback = function()
-            if fcRunning then
-                resetFreecamPosition()
-            end
-        end
-    })
-
-    freecammanager:AddButton({
-        Title = "Copy Freecam Position",
-        Content = "Copy current freecam CFrame",
-        Callback = function()
-            if not fcRunning then
-                chloex("Freecam is not enabled!")
-                return
-            end
-            local cf = workspace.CurrentCamera.CFrame
-            local p = cf.Position
-            local rx, ry, rz = cf:ToOrientation()
-            local text = string.format(
-                "CFrame.new(%.3f, %.3f, %.3f) * CFrame.Angles(math.rad(%.3f), math.rad(%.3f), math.rad(%.3f))", p.X,
-                p.Y, p.Z, math.deg(rx), math.deg(ry), math.deg(rz))
-            if setclipboard then
-                setclipboard(text)
-                chloex("Freecam position copied!")
-            end
-        end
-    })
-
     afkmanager:AddToggle({
         Title = "Anti Gameplay Paused",
         Default = true,
@@ -2129,19 +1598,6 @@ return function(Window, Tabs)
             local networkPause = robloxGui:FindFirstChild("CoreScripts/NetworkPause")
             if networkPause then
                 pcall(safeDestroy, networkPause)
-            end
-        end
-    })
-
-    afkmanager:AddToggle({
-        Title = "Anti AFK",
-        Default = true,
-        Callback = function(state)
-            st.antiafk = state
-            if state then
-                startAntiAFKLogic()
-            else
-                stopAntiAFKLogic()
             end
         end
     })
